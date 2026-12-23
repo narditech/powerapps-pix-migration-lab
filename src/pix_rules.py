@@ -1,0 +1,160 @@
+"""Reference rules for the Power Apps Pix migration lab.
+
+This module is the part of the system that must stay in engineered code
+(Python or C# on Azure), never re-implemented in Power Fx. It models:
+
+- one idempotency key per payment *intention*, reused on every retry;
+- replay of the original response when the same key + payload returns;
+- 422-style rejection when the same key arrives with a different payload;
+- insufficient-funds rejection that does NOT burn the key;
+- money as Decimal end to end, amounts as strings on the wire.
+
+In production the in-memory dicts below become a relational database with
+a UNIQUE constraint on the idempotency key, row locks on accounts, and a
+transactional outbox written in the same transaction as the payment.
+The database constraint — not an application check — is the final arbiter.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import uuid
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+
+
+class PixError(Exception):
+    status = 400
+    code = "pix_error"
+
+
+class ValidationError(PixError):
+    status = 400
+    code = "validation_error"
+
+
+class InsufficientFunds(PixError):
+    status = 422
+    code = "insufficient_funds"
+
+
+class KeyReuseConflict(PixError):
+    status = 422
+    code = "idempotency_key_reuse"
+
+
+def parse_amount(raw) -> Decimal:
+    """Amounts travel as strings; JSON floats are rejected outright."""
+    if isinstance(raw, float):
+        raise ValidationError("amount must be a string, never a float")
+    try:
+        amount = Decimal(str(raw))
+    except (InvalidOperation, ValueError):
+        raise ValidationError(f"invalid amount: {raw!r}") from None
+    if amount <= 0:
+        raise ValidationError("amount must be positive")
+    if amount != amount.quantize(Decimal("0.01")):
+        raise ValidationError("amount must have at most two decimal places")
+    return amount
+
+
+def fingerprint(payer: str, payee: str, amount: Decimal, description: str) -> str:
+    canonical = json.dumps(
+        {"payer": payer, "payee": payee, "amount": str(amount),
+         "description": description},
+        sort_keys=True, separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+@dataclass
+class Account:
+    slug: str
+    balance: Decimal
+
+
+@dataclass
+class Payment:
+    payment_id: str
+    payer: str
+    payee: str
+    amount: Decimal
+    description: str
+    idempotency_key: str
+    replayed: bool = False
+
+    def as_dict(self) -> dict:
+        return {
+            "payment_id": self.payment_id,
+            "status": "COMMITTED",
+            "payer": self.payer,
+            "payee": self.payee,
+            "amount": str(self.amount),
+            "currency": "BRL",
+            "description": self.description,
+            "idempotency_key": self.idempotency_key,
+            "replayed": self.replayed,
+        }
+
+
+@dataclass
+class Ledger:
+    """Thread-safe in-memory stand-in for the transactional store."""
+
+    accounts: dict[str, Account] = field(default_factory=dict)
+    _by_key: dict[str, tuple[str, Payment]] = field(default_factory=dict)
+    outbox: list[dict] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def seed(self, slug: str, balance: str) -> None:
+        self.accounts[slug] = Account(slug, Decimal(balance))
+
+    def balance(self, slug: str) -> Decimal:
+        return self.accounts[slug].balance
+
+    def total(self) -> Decimal:
+        return sum((a.balance for a in self.accounts.values()), Decimal("0"))
+
+    def send_pix(self, *, idempotency_key: str, payer: str, payee: str,
+                 amount, description: str = "") -> Payment:
+        if not idempotency_key or len(idempotency_key) < 8:
+            raise ValidationError("Idempotency-Key is required (min 8 chars)")
+        value = parse_amount(amount)
+        if payer == payee:
+            raise ValidationError("payer and payee must differ")
+        if payer not in self.accounts or payee not in self.accounts:
+            raise ValidationError("unknown account")
+        fp = fingerprint(payer, payee, value, description)
+
+        with self._lock:  # production: DB transaction + UNIQUE(key) + row locks
+            existing = self._by_key.get(idempotency_key)
+            if existing is not None:
+                stored_fp, payment = existing
+                if stored_fp != fp:
+                    raise KeyReuseConflict(
+                        "same Idempotency-Key with a different payload")
+                return Payment(**{**payment.__dict__, "replayed": True})
+
+            if self.accounts[payer].balance < value:
+                # Definitive business rejection; the key is NOT stored, so
+                # the client may fix the amount and reuse the intention.
+                raise InsufficientFunds("insufficient funds")
+
+            self.accounts[payer].balance -= value
+            self.accounts[payee].balance += value
+            payment = Payment(
+                payment_id=str(uuid.uuid4()), payer=payer, payee=payee,
+                amount=value, description=description,
+                idempotency_key=idempotency_key,
+            )
+            self._by_key[idempotency_key] = (fp, payment)
+            # Transactional outbox: same "transaction" as the money movement.
+            self.outbox.append({
+                "event_type": "pix.payment.committed",
+                "aggregate_id": payment.payment_id,
+                "payload": payment.as_dict(),
+                "published": False,
+            })
+            return payment

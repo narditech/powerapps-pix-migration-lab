@@ -1,0 +1,143 @@
+swagger: "2.0"
+info:
+  title: PixPayments
+  description: >
+    Custom connector for the engineered Pix payment API. Power Apps is the
+    front door; this API owns validation, idempotency and the ledger.
+    Amounts are strings end to end, never floats.
+  version: "1.0"
+host: pix-api.example.com
+basePath: /
+schemes:
+  - https
+consumes:
+  - application/json
+produces:
+  - application/json
+securityDefinitions:
+  oauth2:
+    type: oauth2
+    flow: accessCode
+    authorizationUrl: https://login.microsoftonline.com/common/oauth2/v2.0/authorize
+    tokenUrl: https://login.microsoftonline.com/common/oauth2/v2.0/token
+    scopes:
+      api://pix-payments/payments.write: Send Pix payments
+      api://pix-payments/payments.read: Read accounts, payments and outbox
+security:
+  - oauth2: []
+paths:
+  /api/accounts/:
+    get:
+      operationId: GetAccounts
+      summary: List accounts and balances
+      responses:
+        200:
+          description: Accounts
+          schema:
+            type: array
+            items:
+              $ref: "#/definitions/Account"
+  /api/pix/payments/:
+    post:
+      operationId: SendPixPayment
+      summary: Send a Pix payment (idempotent)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          type: string
+          description: >
+            One key per payment intention, generated in the app and reused
+            on every retry. Same key + same payload replays; same key +
+            different payload returns 422.
+        - name: body
+          in: body
+          required: true
+          schema:
+            $ref: "#/definitions/PaymentRequest"
+      responses:
+        200:
+          description: Replayed original payment (Idempotent-Replayed header)
+          schema:
+            $ref: "#/definitions/Payment"
+        201:
+          description: Payment committed
+          schema:
+            $ref: "#/definitions/Payment"
+        422:
+          description: Insufficient funds or idempotency-key reuse
+          schema:
+            $ref: "#/definitions/ApiError"
+  /api/pix/payments/list/:
+    get:
+      operationId: ListPayments
+      summary: List recent payments
+      responses:
+        200:
+          description: Payments
+          schema:
+            type: array
+            items:
+              $ref: "#/definitions/Payment"
+  /api/outbox/:
+    get:
+      operationId: GetOutbox
+      summary: List transactional outbox events
+      responses:
+        200:
+          description: Outbox events
+          schema:
+            type: array
+            items:
+              type: object
+              properties:
+                event_type: {type: string}
+                aggregate_id: {type: string}
+                published: {type: boolean}
+                attempts: {type: integer}
+  /api/demo/reset/:
+    post:
+      operationId: ResetDemo
+      summary: Reset demo data (dev environment only)
+      responses:
+        200:
+          description: Reset done
+          schema:
+            type: object
+            properties:
+              reset: {type: boolean}
+definitions:
+  Account:
+    type: object
+    properties:
+      slug: {type: string}
+      name: {type: string}
+      balance: {type: string, description: "Decimal as string, e.g. '87.66'"}
+      currency: {type: string}
+  PaymentRequest:
+    type: object
+    required: [payer, payee, amount]
+    properties:
+      payer: {type: string}
+      payee: {type: string}
+      amount: {type: string, description: "Decimal as string, never a JSON number"}
+      description: {type: string}
+  Payment:
+    type: object
+    properties:
+      payment_id: {type: string}
+      status: {type: string}
+      payer: {type: string}
+      payee: {type: string}
+      amount: {type: string}
+      currency: {type: string}
+      idempotency_key: {type: string}
+      replayed: {type: boolean}
+  ApiError:
+    type: object
+    properties:
+      error:
+        type: object
+        properties:
+          code: {type: string}
+          message: {type: string}

@@ -66,6 +66,21 @@ class TestPixRules(unittest.TestCase):
         with self.assertRaises(ValidationError):
             parse_amount(12.34)
 
+    def test_non_money_values_are_validation_errors(self):
+        for raw in ("NaN", "Infinity", "-Infinity", "1e30", "", "12,34"):
+            with self.subTest(raw=raw), self.assertRaises(ValidationError):
+                parse_amount(raw)
+
+    def test_trailing_zero_is_the_same_intention(self):
+        ledger = fresh_ledger()
+        key = str(uuid.uuid4())
+        ledger.send_pix(idempotency_key=key, payer="alice", payee="bob",
+                        amount="12.3")
+        retry = ledger.send_pix(idempotency_key=key, payer="alice",
+                                payee="bob", amount="12.30")
+        self.assertTrue(retry.replayed)
+        self.assertEqual(retry.as_dict()["amount"], "12.30")
+
     def test_concurrent_duplicates_commit_once(self):
         ledger = fresh_ledger()
         key = str(uuid.uuid4())

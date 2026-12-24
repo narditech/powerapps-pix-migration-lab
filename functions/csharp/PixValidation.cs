@@ -3,6 +3,7 @@
 // Production: Azure SQL with UNIQUE(IdempotencyKey), row locks via
 // UPDLOCK/HOLDLOCK or EF Core transactions, transactional outbox table.
 
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -20,7 +21,10 @@ public static class PixValidation
     {
         if (raw.ValueKind != JsonValueKind.String)
             throw new ArgumentException("amount must be a string, never a float");
-        if (!decimal.TryParse(raw.GetString(), out var amount) || amount <= 0)
+        // Only digits and a dot: the default style accepts thousands separators,
+        // which reads "12,34" as 1234, and the default culture varies by host.
+        if (!decimal.TryParse(raw.GetString(), NumberStyles.AllowDecimalPoint,
+                              CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             throw new ArgumentException("invalid amount");
         if (decimal.Round(amount, 2) != amount)
             throw new ArgumentException("at most two decimal places");
@@ -31,7 +35,7 @@ public static class PixValidation
     {
         var canonical = JsonSerializer.Serialize(new
         {
-            amount = amount.ToString("0.00"),
+            amount = amount.ToString("0.00", CultureInfo.InvariantCulture),
             description = req.Description,
             payee = req.Payee,
             payer = req.Payer,

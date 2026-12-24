@@ -25,6 +25,10 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 
+CENT = Decimal("0.01")
+MAX_INTEGER_DIGITS = 12  # DECIMAL(14, 2) in the database
+
+
 class PixError(Exception):
     status = 400
     code = "pix_error"
@@ -53,11 +57,15 @@ def parse_amount(raw) -> Decimal:
         amount = Decimal(str(raw))
     except (InvalidOperation, ValueError):
         raise ValidationError(f"invalid amount: {raw!r}") from None
+    # NaN, Infinity and exponents parse as Decimal but are not money.
+    if not amount.is_finite() or amount.adjusted() > MAX_INTEGER_DIGITS - 1:
+        raise ValidationError(f"invalid amount: {raw!r}")
     if amount <= 0:
         raise ValidationError("amount must be positive")
-    if amount != amount.quantize(Decimal("0.01")):
+    if amount != amount.quantize(CENT):
         raise ValidationError("amount must have at most two decimal places")
-    return amount
+    # Normalized, so "12.3" and "12.30" are the same intention.
+    return amount.quantize(CENT)
 
 
 def fingerprint(payer: str, payee: str, amount: Decimal, description: str) -> str:

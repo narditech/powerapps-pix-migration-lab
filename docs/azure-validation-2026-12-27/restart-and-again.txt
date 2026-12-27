@@ -1,0 +1,18 @@
+ALL CHECKS PASSED
+ALL CHECKS PASSED
+ALL CHECKS PASSED
+pixfn-python restarted
+pixfn-csharp restarted
+2026-12-27 07:11:12 UTC
+
+--- the same three payments, sent again to both apps ---
+ok   python, 30.00                                              200
+ok   python, 20.00                                              200
+ok   python, 10.00                                              200
+ok   balances, read by python                                   {'alice': '40.00', 'bob': '60.00'}
+ok   csharp, 30.00                                              200
+ok   csharp, 20.00                                              200
+ok   csharp, 10.00                                              200
+ok   balances, read by csharp                                   {'alice': '40.00', 'bob': '60.00'}
+
+ALL CHECKS PASSED

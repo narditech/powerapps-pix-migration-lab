@@ -1,0 +1,47 @@
+2026-12-27 07:07:59 UTC
+
+--- python ---
+ok   reset the demo data                                        200
+ok   balances before                                            {'alice': '100.00', 'bob': '0.00'}
+ok   pay 30.00                                                  (201, 'false')
+ok   same key, same body                                        (200, 'true')
+ok     is the same payment                                      True
+ok   same key, other amount                                     422
+ok   more than the balance                                      422
+ok   amount as a JSON number                                    400
+ok   no Idempotency-Key                                         400
+ok   8 copies of one 10.00 payment, payments created            ({200: 7, 201: 1}, 1)
+ok   balances after                                             {'alice': '60.00', 'bob': '40.00'}
+ok   payments stored                                            2
+ok   outbox events                                              2
+ok   no function key                                            401
+
+--- csharp ---
+ok   reset the demo data                                        200
+ok   balances before                                            {'alice': '100.00', 'bob': '0.00'}
+ok   pay 30.00                                                  (201, 'false')
+ok   same key, same body                                        (200, 'true')
+ok     is the same payment                                      True
+ok   same key, other amount                                     422
+ok   more than the balance                                      422
+ok   amount as a JSON number                                    400
+ok   no Idempotency-Key                                         400
+ok   8 copies of one 10.00 payment, payments created            ({200: 7, 201: 1}, 1)
+ok   balances after                                             {'alice': '60.00', 'bob': '40.00'}
+ok   payments stored                                            2
+ok   outbox events                                              2
+ok   no function key                                            401
+
+--- one database, two languages ---
+ok   reset the demo data                                        200
+ok   python pays 30.00, 'Almoço & café 🍕'                       201
+ok     csharp, same request                                     200
+ok   csharp pays 20.00, 'Almoço & café 🍕'                       201
+ok     python, same request                                     200
+ok     python, other amount                                     422
+ok   8 copies of one 10.00 payment, 4 to each app               ({200: 7, 201: 1}, 1)
+ok   40 payments of 1.00, both directions and both apps at once {201: 40}
+ok   balances, read by python                                   {'alice': '40.00', 'bob': '60.00'}
+ok   balances, read by csharp                                   {'alice': '40.00', 'bob': '60.00'}
+
+ALL CHECKS PASSED

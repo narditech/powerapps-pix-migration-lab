@@ -27,30 +27,40 @@ services (Python/C# on Azure), reached through a custom connector.**
 | `docs/honest-limits.md` | What this lab is **not** — read before quoting it |
 | `connector/openapi.yaml` | Custom connector definition (OpenAPI/Swagger 2.0) for the Pix API |
 | `src/pix_rules.py` | Executable reference rules: validation, idempotency, ledger |
-| `functions/python/` | Azure Functions (Python) wrapper around the same rules |
-| `functions/csharp/` | Azure Functions (C#) reference implementation sketch |
-| `tests/` | Unit tests for the reference rules — no Microsoft account needed |
+| `functions/python/` | The payment API as an Azure Function in Python, on Azure SQL |
+| `functions/csharp/` | The same API in C# (.NET 10), on the same database |
+| `functions/sql/schema.sql` | The three tables behind both, with the UNIQUE key |
+| `infra/` | Bicep template, packaging and the end-to-end checks |
+| `docs/azure-validation-2026-12-27/` | What passed on Azure, with logs and screenshots |
+| `tests/` | Unit tests for both languages — no Microsoft account needed |
 
 ## Run the tests (no tenant, no account)
 
 ```bash
 cd powerapps-pix-migration-lab
 python3 -m unittest discover -s tests -v
+dotnet test tests/csharp   # needs the .NET 10 SDK
 ```
 
 The tests prove the part that must never be re-implemented in low-code:
 one idempotency key per payment intention, replay on retry, 422 on key
 reuse with a different payload, insufficient-funds rejection that does not
-burn the key, and money as `Decimal` end to end — never float.
+burn the key, and money as `Decimal` end to end — never float. Python and C#
+read the same `tests/shared_vectors.json`, so the two cannot drift apart on
+what an amount is or on how a payment is identified.
 
 ## Honest status
 
-This lab is **architecture + reference code + blueprints**. It has **not**
-been deployed to a real Microsoft 365 tenant, no canvas app has been
-imported into Power Apps, and no custom connector has been registered.
-Everything tenant-side is specified precisely enough to build in a trial or
-developer tenant, and `docs/honest-limits.md` lists exactly what remains
-unproven until that happens.
+**The two functions ran on Azure.** On December 27, 2026, the Python and the
+C# function were deployed with `infra/main.bicep`, passed the same checks
+against one Azure SQL database, and were deleted. See
+[docs/azure-validation-2026-12-27](docs/azure-validation-2026-12-27/README.md).
+
+**The Microsoft 365 side is still a blueprint.** No canvas app has been built
+or imported into Power Apps, no custom connector has been registered and no
+flow has run. That part is specified precisely enough to build in a trial or
+developer tenant, and `docs/honest-limits.md` lists what remains unproven
+until that happens.
 
 ## Why this shape
 

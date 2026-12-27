@@ -9,24 +9,34 @@ This module is the part of the system that must stay in engineered code
 - insufficient-funds rejection that does NOT burn the key;
 - money as Decimal end to end, amounts as strings on the wire.
 
-In production the in-memory dicts below become a relational database with
-a UNIQUE constraint on the idempotency key, row locks on accounts, and a
-transactional outbox written in the same transaction as the payment.
-The database constraint — not an application check — is the final arbiter.
+The in-memory dicts below stand in for a relational database with a UNIQUE
+constraint on the idempotency key, row locks on accounts, and a transactional
+outbox written in the same transaction as the payment. The database
+constraint — not an application check — is the final arbiter. That version is
+functions/python/sql_ledger.py, which imports its rules from this file.
+
+functions/csharp/PixValidation.cs repeats these rules in C#. Both have to give
+the same answer to every line of tests/shared_vectors.json.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 import uuid
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 
 CENT = Decimal("0.01")
-MAX_INTEGER_DIGITS = 12  # DECIMAL(14, 2) in the database
+# Plain digits and a dot, up to 12 integer digits: DECIMAL(14, 2) in the
+# database. Decimal() alone also reads "1e1", " 12.34 " and "1_0" as numbers.
+AMOUNT = re.compile(r"[0-9]{1,12}(\.[0-9]+)?")
+MIN_KEY_LENGTH = 8
+MAX_KEY_LENGTH = 128
+MAX_DESCRIPTION_LENGTH = 140
 
 
 class PixError(Exception):
@@ -50,16 +60,12 @@ class KeyReuseConflict(PixError):
 
 
 def parse_amount(raw) -> Decimal:
-    """Amounts travel as strings; JSON floats are rejected outright."""
-    if isinstance(raw, float):
-        raise ValidationError("amount must be a string, never a float")
-    try:
-        amount = Decimal(str(raw))
-    except (InvalidOperation, ValueError):
-        raise ValidationError(f"invalid amount: {raw!r}") from None
-    # NaN, Infinity and exponents parse as Decimal but are not money.
-    if not amount.is_finite() or amount.adjusted() > MAX_INTEGER_DIGITS - 1:
+    """Amounts travel as strings; any JSON number is rejected outright."""
+    if not isinstance(raw, str):
+        raise ValidationError("amount must be a string, never a number")
+    if not AMOUNT.fullmatch(raw):
         raise ValidationError(f"invalid amount: {raw!r}")
+    amount = Decimal(raw)
     if amount <= 0:
         raise ValidationError("amount must be positive")
     if amount != amount.quantize(CENT):
@@ -75,6 +81,44 @@ def fingerprint(payer: str, payee: str, amount: Decimal, description: str) -> st
         sort_keys=True, separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class PaymentIntention:
+    """A request that passed every check that needs no stored state."""
+
+    idempotency_key: str
+    payer: str
+    payee: str
+    amount: Decimal
+    description: str
+    fingerprint: str
+
+
+def validate(*, idempotency_key, payer, payee, amount,
+             description="") -> PaymentIntention:
+    if not idempotency_key or len(idempotency_key) < MIN_KEY_LENGTH:
+        raise ValidationError(
+            f"Idempotency-Key is required (min {MIN_KEY_LENGTH} chars)")
+    if len(idempotency_key) > MAX_KEY_LENGTH:
+        raise ValidationError(
+            f"Idempotency-Key is too long (max {MAX_KEY_LENGTH} chars)")
+    value = parse_amount(amount)
+    for name, text in (("payer", payer), ("payee", payee),
+                       ("description", description)):
+        if not isinstance(text, str):
+            raise ValidationError(f"{name} must be a string")
+        try:
+            text.encode()  # half of a surrogate pair is not text
+        except UnicodeEncodeError:
+            raise ValidationError(f"{name} is not valid text") from None
+    if len(description) > MAX_DESCRIPTION_LENGTH:
+        raise ValidationError(
+            f"description is too long (max {MAX_DESCRIPTION_LENGTH} chars)")
+    if payer == payee:
+        raise ValidationError("payer and payee must differ")
+    return PaymentIntention(idempotency_key, payer, payee, value, description,
+                            fingerprint(payer, payee, value, description))
 
 
 @dataclass
@@ -127,14 +171,11 @@ class Ledger:
 
     def send_pix(self, *, idempotency_key: str, payer: str, payee: str,
                  amount, description: str = "") -> Payment:
-        if not idempotency_key or len(idempotency_key) < 8:
-            raise ValidationError("Idempotency-Key is required (min 8 chars)")
-        value = parse_amount(amount)
-        if payer == payee:
-            raise ValidationError("payer and payee must differ")
+        request = validate(idempotency_key=idempotency_key, payer=payer,
+                           payee=payee, amount=amount, description=description)
+        value, fp = request.amount, request.fingerprint
         if payer not in self.accounts or payee not in self.accounts:
             raise ValidationError("unknown account")
-        fp = fingerprint(payer, payee, value, description)
 
         with self._lock:  # production: DB transaction + UNIQUE(key) + row locks
             existing = self._by_key.get(idempotency_key)
